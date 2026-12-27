@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>创园机械 · 孔位装配助手</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <!-- TOP CENTER BAR (创园设备诊断中心同款) -->
+  <header class="cy-center">
+    <div class="cy-sign">
+      <img src="logo-cy.png" alt="创园机械" />
+      <strong>创园孔位装配助手</strong>
+    </div>
+    <nav class="cy-strip" id="top-strip"></nav>
+    <div class="cy-options">
+      <button class="cy-scope" id="sw-pill" title="点击重新扫描当前 SOLIDWORKS 装配体">
+        <i></i><span id="sw-pill-text">正在检测 SOLIDWORKS</span>
+      </button>
+      <button class="cy-top-btn" id="top-quick-btn">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <span id="top-quick-label">导入 CAD 图纸</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- FLOATING LEFT NAVIGATION RAIL -->
+  <aside class="cy-rail" aria-label="功能导航">
+    <nav class="side-nav">
+      <section class="cy-section">
+        <div class="cy-section-head">
+          <span>装配工作中心</span>
+          <button class="cy-collapse" id="btn-collapse" title="收起/展开侧栏">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+          </button>
+        </div>
+        <div class="cy-list">
+          <button data-nav="cad" aria-current="page">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5h7M17.5 14v7"/></svg>
+            <span class="nav-label">CAD 孔位识别</span>
+            <em class="cy-count blue hidden" id="nav-cad-badge">0</em>
+          </button>
+          <button data-nav="sw">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+            <span class="nav-label">SW 装配工作台</span>
+            <em class="cy-count hidden" id="nav-sw-badge">0</em>
+          </button>
+        </div>
+      </section>
+
+      <section class="cy-section">
+        <div class="cy-section-head"><span>规则与标准库</span></div>
+        <div class="cy-list">
+          <button data-nav="lib">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            <span class="nav-label">孔位记忆库</span>
+            <em class="cy-count blue" id="nav-lib-badge">7</em>
+          </button>
+        </div>
+      </section>
+
+      <section class="cy-section">
+        <div class="cy-section-head"><span>本地资源</span></div>
+        <div class="cy-list">
+          <button id="rail-open-lib">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            <span class="nav-label">标准配件库</span>
+          </button>
+          <button id="rail-open-data">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+            <span class="nav-label">本机记忆目录</span>
+          </button>
+        </div>
+      </section>
+    </nav>
+
+    <div class="rail-footer">
+      <div class="rail-status">
+        <div class="rail-status-row"><span>本地孔型库</span><strong id="rail-rule-count">—</strong></div>
+        <div class="rail-status-row"><span>SW 自动认板</span><strong style="color:#059669">已开启</strong></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- MAIN WORKSPACE -->
+  <main class="shell">
+    <!-- ==================== PAGE 1: CAD 孔位识别 (先识别所有板 → 再添加) ==================== -->
+    <section class="page-view" id="view-cad">
+      <div class="page-top">
+        <span class="model-pill" id="cad-badge">步骤 1/2 · 识别板件</span>
+        <div class="page-title-wrap">
+          <h1 class="page-title" id="cad-title">CAD 多板孔位识别</h1>
+          <span class="page-sub" id="cad-sub">拖入 DWG/DXF 下料图或一次多选多份图纸，自动切分所有板件后再批量添加</span>
+        </div>
+        <div class="top-controls">
+          <select class="ctrl-select" id="cad-view-sel" title="投影视图">
+            <option value="正视 XY">正视 XY</option>
+            <option value="侧视 YZ">侧视 YZ</option>
+            <option value="俯视 XZ">俯视 XZ</option>
+          </select>
+          <select class="ctrl-select" id="cad-rail-sel" title="默认导轨型号">
+            <option value="HGH20">导轨 HGH20</option>
+            <option value="HGH25">导轨 HGH25</option>
+          </select>
+          <button class="btn-secondary" id="cad-btn-import">导入图纸</button>
+          <button class="btn-ghost" id="cad-btn-append">追加</button>
+          <button class="btn-secondary" id="cad-btn-bom" disabled>导出 BOM</button>
+          <button class="btn-primary" id="cad-btn-add" disabled>添加到 SOLIDWORKS（0）</button>
+        </div>
+      </div>
+
+      <div class="busy-bar hidden" id="cad-busy"></div>
+
+      <div class="tri-grid">
+        <!-- Left: Recognized Plates Queue -->
+        <div class="panel">
+          <div class="panel-bar">
+            <span class="panel-pill">已识别板件 <em id="cad-plate-cnt">0</em></span>
+            <div class="stage-seg" style="margin-left:auto">
+              <button id="cad-f-hits" aria-pressed="true">含配件</button>
+              <button id="cad-f-all" aria-pressed="false">全部板</button>
+            </div>
+          </div>
+          <div class="queue-tools">
+            <div class="search-box">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input id="cad-search" placeholder="搜索板号、尺寸或型号…" />
+            </div>
+          </div>
+          <div class="card-list" id="cad-plate-list">
+            <div style="padding:36px 14px;text-align:center;color:var(--muted);font-size:12.5px">
+              导入或拖入 DWG/DXF 图纸后，这里会列出自动切分出的所有板件
+            </div>
+          </div>
+          <div class="queue-foot">
+            <button class="btn-ghost btn-sm" id="cad-sel-all">全选有孔板</button>
+            <button class="btn-ghost btn-sm" id="cad-sel-none">清空勾选</button>
+            <button class="btn-ghost btn-sm" id="cad-clear-docs">清空图纸</button>
+          </div>
+        </div>
+
+        <!-- Center: Interactive CAD Grid Canvas -->
+        <div class="panel">
+          <div class="panel-bar">
+            <div class="stage-seg">
+              <button id="cad-stage-all" aria-pressed="true">多板总览</button>
+              <button id="cad-stage-one" aria-pressed="false">聚焦当前板</button>
+            </div>
+            <button class="pill-toggle on" id="cad-tog-contour" style="margin-left:auto;height:30px"><i></i>板件轮廓</button>
+            <button class="pill-toggle on" id="cad-tog-label" style="height:30px"><i></i>孔型标注</button>
+          </div>
+          <div class="stage-wrap" id="cad-stage-wrap">
+            <canvas class="stage-canvas" id="cad-canvas"></canvas>
+            <div class="stage-empty" id="cad-empty">
+              <div class="stage-empty-box">
+                <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#16171b" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18M3 9h18M15 15h.01M15 12h.01"/></svg>
+                <h3>拖入一个或多个 DWG / DXF 图纸</h3>
+                <p>自动切分钢板下料图中的每一块板件，识别 SHF20 / SHF30 / CFC6005 / CHC6904 / HGH20-25 导轨孔位，确认后一键添加到 SOLIDWORKS。</p>
+                <button class="btn-primary" id="cad-empty-import">选择 CAD 图纸文件</button>
+              </div>
+            </div>
+            <div class="stage-tooltip hidden" id="cad-tip"></div>
+            <div class="stage-hud hidden" id="cad-hud">
+              <div class="hud-pill">
+                <button id="cad-z-out">−</button>
+                <span class="zoom-val" id="cad-z-val">100%</span>
+                <button id="cad-z-in">+</button>
+                <button id="cad-z-fit">总览</button>
+                <button id="cad-z-plate">当前板</button>
+              </div>
+              <div class="hud-pill" style="padding:4px 10px;color:#64748b">
+                单击孔位勾选 · 单击板件切换 · 双击聚焦 · 滚轮缩放
+              </div>
+            </div>
+          </div>
+          <div class="machine-stats">
+            <div><small>图纸文件</small><b id="cad-st-docs">未导入</b></div>
+            <div><small>识别板件</small><b id="cad-st-plates">0 块</b></div>
+            <div><small>识别配件</small><b id="cad-st-hits" class="blue">0 处</b></div>
+            <div><small>当前已勾选</small><b id="cad-st-sel" class="ok">0 处</b></div>
+          </div>
+        </div>
+
+        <!-- Right: Active Plate Accessories & Blueprint Inspector -->
+        <div class="panel">
+          <div class="panel-bar">
+            <span class="panel-pill"><i class="dot"></i>② 板件配件明细</span>
+            <div class="stage-seg" style="margin-left:auto">
+              <button id="cad-r-plate" aria-pressed="true">当前板</button>
+              <button id="cad-r-sel" aria-pressed="false">全部已选</button>
+            </div>
+          </div>
+          <div class="insp-scroll" id="cad-insp-scroll">
+            <div class="insp-head">
+              <div class="overline" id="cad-insp-over">当前板件</div>
+              <h3 id="cad-insp-title">请先导入图纸</h3>
+              <div class="pill-row" id="cad-insp-pills"></div>
+            </div>
+
+            <div class="blueprint-box" id="cad-blueprint"></div>
+
+            <div class="adjust-card hidden" id="cad-hit-adjust">
+              <div class="adjust-row">
+                <label>安装朝向</label>
+                <div class="seg-mini">
+                  <button id="cad-ori-fwd" aria-pressed="true">正装</button>
+                  <button id="cad-ori-rev" aria-pressed="false">反装</button>
+                </div>
+              </div>
+              <div class="adjust-row hidden" id="cad-rail-row">
+                <label>导轨系列</label>
+                <div class="seg-mini">
+                  <button id="cad-rail-20" aria-pressed="true">HGH20</button>
+                  <button id="cad-rail-25" aria-pressed="false">HGH25</button>
+                </div>
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <span style="font-size:12px;font-weight:650;color:#475569" id="cad-list-hdr">本板匹配孔位</span>
+              <div style="display:flex;gap:6px">
+                <button class="panel-link" id="cad-plate-all" style="margin:0;font-size:11.5px">全选此板</button>
+                <button class="panel-link" id="cad-plate-none" style="margin:0;font-size:11.5px">取消此板</button>
+              </div>
+            </div>
+            <div class="mini-hit-list" id="cad-hit-list"></div>
+          </div>
+          <div class="next-row">
+            <button class="btn-secondary" id="cad-foot-bom" disabled>导出 BOM</button>
+            <button class="btn-primary" id="cad-foot-add" disabled>添加到 SOLIDWORKS →</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== PAGE 2: SOLIDWORKS 装配工作台 ==================== -->
+    <section class="page-view hidden" id="view-sw">
+      <div class="page-top">
+        <span class="model-pill" id="sw-badge">SLDASM</span>
+        <div class="page-title-wrap">
+          <h1 class="page-title" id="sw-title">等待连接 SOLIDWORKS</h1>
+          <span class="page-sub" id="sw-sub">打开任意 SOLIDWORKS 装配体即可自动识别所有板件孔位</span>
+        </div>
+        <div class="top-controls">
+          <button class="pill-toggle on" id="sw-auto-btn" title="自动识别当前装配体中所有板件上的已知孔型"><i></i>全装配自动认板</button>
+          <select class="ctrl-select" id="sw-rule-sel"></select>
+          <select class="ctrl-select" id="sw-side-sel">
+            <option value="两侧">两侧</option>
+            <option value="左侧">左侧</option>
+            <option value="右侧">右侧</option>
+          </select>
+          <select class="ctrl-select" id="sw-rail-sel">
+            <option value="HGH20">HGH20</option>
+            <option value="HGH25">HGH25</option>
+          </select>
+          <button class="btn-secondary" id="sw-btn-scan">扫描板件</button>
+          <button class="btn-primary" id="sw-btn-apply" disabled>添加选中（0）</button>
+        </div>
+      </div>
+
+      <div class="busy-bar hidden" id="sw-busy"></div>
+
+      <div class="tri-grid">
+        <!-- Left: Plates & KPIs -->
+        <div class="panel">
+          <div class="panel-bar">
+            <span class="panel-pill">装配板件 <em id="sw-plate-cnt">0</em></span>
+            <button class="panel-link" id="sw-sel-todo">全选待添加</button>
+          </div>
+          <div class="queue-tools">
+            <div class="search-box">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input id="sw-search" placeholder="搜索板件、孔型或坐标…" />
+            </div>
+          </div>
+          <div class="kpi-strip">
+            <button class="kpi-chip blue" data-kpi="待添加"><small>待添加</small><strong id="kpi-todo">0</strong></button>
+            <button class="kpi-chip green" data-kpi="已装"><small>已装</small><strong id="kpi-done">0</strong></button>
+            <button class="kpi-chip amber" data-kpi="保留"><small>保留</small><strong id="kpi-keep">0</strong></button>
+            <button class="kpi-chip red" data-kpi="待核对"><small>待核对</small><strong id="kpi-check">0</strong></button>
+          </div>
+          <div class="card-list" id="sw-plate-list"></div>
+          <div class="queue-foot">
+            <button class="btn-ghost btn-sm" id="sw-sel-all-btn">全选缺件</button>
+            <button class="btn-ghost btn-sm" id="sw-sel-clear">清空勾选</button>
+            <button class="btn-ghost btn-sm" id="sw-show-all-plates">显示全部板</button>
+          </div>
+        </div>
+
+        <!-- Center: 3D Stage / Table Toggle -->
+        <div class="panel">
+          <div class="panel-bar">
+            <div class="stage-seg">
+              <button id="sw-mode-list" aria-pressed="true">孔位清单</button>
+              <button id="sw-mode-3d" aria-pressed="false">三维机架</button>
+            </div>
+            <div class="pill-row" style="margin-left:auto" id="sw-3d-presets">
+              <button class="btn-ghost btn-sm" data-preset="iso">等轴测</button>
+              <button class="btn-ghost btn-sm" data-preset="front">正视</button>
+              <button class="btn-ghost btn-sm" data-preset="side">侧视</button>
+              <button class="btn-ghost btn-sm" data-preset="top">俯视</button>
+            </div>
+          </div>
+          <div class="stage-wrap" id="sw-stage-wrap">
+            <div class="stage-table-wrap" id="sw-table-wrap">
+              <table class="cy-table">
+                <thead>
+                  <tr>
+                    <th style="width:40px">选</th>
+                    <th style="width:74px">状态</th>
+                    <th>孔型 / 规格</th>
+                    <th style="width:104px">侧别 / 朝向</th>
+                    <th>板件</th>
+                    <th style="width:165px">世界坐标 XYZ (mm)</th>
+                  </tr>
+                </thead>
+                <tbody id="sw-tbody"></tbody>
+              </table>
+            </div>
+            <canvas class="stage-canvas hidden" id="sw-canvas"></canvas>
+            <div class="stage-tooltip hidden" id="sw-tip"></div>
+          </div>
+          <div class="machine-stats">
+            <div><small>当前配置</small><b id="sw-st-cfg">—</b></div>
+            <div><small>识别板件</small><b id="sw-st-plates">0 块</b></div>
+            <div><small>缺件 / 已装</small><b id="sw-st-ratio" class="ok">0 / 0</b></div>
+            <div><small>扫描耗时</small><b id="sw-st-ms" class="mono">—</b></div>
+          </div>
+        </div>
+
+        <!-- Right: Hole Inspector & Per-Item Actions -->
+        <div class="panel">
+          <div class="panel-bar">
+            <span class="panel-pill"><i class="dot"></i>孔位检验</span>
+            <span class="pill pill-muted" style="margin-left:auto" id="sw-insp-src">等待选择</span>
+          </div>
+          <div class="insp-scroll">
+            <div class="insp-head">
+              <div class="overline" id="sw-insp-over">当前选中孔位</div>
+              <h3 id="sw-insp-title">点击左侧孔位查看详情</h3>
+              <div class="pill-row" id="sw-insp-pills"></div>
+            </div>
+            <div class="blueprint-box" id="sw-blueprint"></div>
+            <div class="info-card" id="sw-info-card">
+              <div class="info-row"><span>所属板件</span><strong id="sw-i-plate">—</strong></div>
+              <div class="info-row"><span>原始实例</span><strong id="sw-i-raw" class="mono" style="font-size:11px">—</strong></div>
+              <div class="info-row"><span>装配坐标</span><strong id="sw-i-xyz" class="mono">—</strong></div>
+              <div class="info-row"><span>状态说明</span><strong id="sw-i-note">—</strong></div>
+            </div>
+            <div class="adjust-card hidden" id="sw-adjust-card">
+              <div class="adjust-row">
+                <label>安装朝向</label>
+                <div class="seg-mini">
+                  <button id="sw-ori-fwd" aria-pressed="true">正装</button>
+                  <button id="sw-ori-rev" aria-pressed="false">反装</button>
+                </div>
+              </div>
+              <div class="adjust-row hidden" id="sw-rail-adj-row">
+                <label>导轨系列</label>
+                <div class="seg-mini">
+                  <button id="sw-rail-20" aria-pressed="true">HGH20</button>
+                  <button id="sw-rail-25" aria-pressed="false">HGH25</button>
+                </div>
+              </div>
+            </div>
+            <button class="btn-secondary hidden" id="sw-btn-keep" style="width:100%">设为保留（跳过此孔）</button>
+          </div>
+          <div class="next-row">
+            <button class="btn-secondary" id="sw-btn-hi" disabled>SW 高亮定位</button>
+            <button class="btn-primary" id="sw-foot-apply" disabled>添加选中（0）→</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== PAGE 3: 孔位记忆库 (创园资料库同款) ==================== -->
+    <section class="page-view hidden" id="view-lib">
+      <div class="page-top">
+        <span class="model-pill" id="lib-badge">7 个孔型</span>
+        <div class="page-title-wrap">
+          <h1 class="page-title">孔位记忆与标准配件库</h1>
+          <span class="page-sub">记住的新孔型会自动应用于 SOLIDWORKS 全装配自动认板 与 CAD 多板图纸识别</span>
+        </div>
+        <div class="top-controls">
+          <button class="btn-secondary" id="lib-btn-assoc">关联新板面</button>
+          <button class="btn-primary" id="lib-btn-learn">+ 记住新样件</button>
+        </div>
+      </div>
+
+      <div class="lib-grid">
+        <div class="panel">
+          <div class="panel-bar">
+            <span class="panel-pill">已登记孔型规则</span>
+            <button class="panel-link" id="lib-btn-refresh">刷新库件状态</button>
+          </div>
+          <div class="stage-table-wrap" id="lib-list"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-bar">
+            <span class="panel-pill"><i class="dot"></i>孔型示意与详情</span>
+          </div>
+          <div class="insp-scroll">
+            <div class="insp-head">
+              <div class="overline">孔型规格</div>
+              <h3 id="lib-d-name">—</h3>
+              <div class="pill-row" id="lib-d-pills"></div>
+            </div>
+            <div class="blueprint-box" id="lib-blueprint"></div>
+            <div class="info-card">
+              <div class="info-row"><span>几何特征</span><strong id="lib-d-sum">—</strong></div>
+              <div class="info-row"><span>引用配置</span><strong id="lib-d-cfg" class="mono">—</strong></div>
+              <div class="info-row"><span>已记板面</span><strong id="lib-d-cnt" class="mono">—</strong></div>
+              <div class="info-row"><span>配件路径</span><strong id="lib-d-path" class="mono" style="font-size:11px">—</strong></div>
+            </div>
+          </div>
+          <div class="next-row">
+            <button class="btn-danger" id="lib-btn-del">删除规则</button>
+            <button class="btn-primary" id="lib-btn-folder">打开配件库 →</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== MODAL 1: 添加 CAD 识别配件到 SOLIDWORKS ==================== -->
+  <div class="modal-backdrop hidden" id="modal-cad-add">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h2>添加到 SOLIDWORKS 装配体</h2>
+          <div class="overline" id="m-add-sub" style="margin-top:2px">正在匹配板件…</div>
+        </div>
+        <button class="modal-close" id="m-add-close">✕</button>
+      </div>
+      <div class="busy-bar hidden" id="m-add-busy"></div>
+      <div class="modal-body">
+        <div class="mode-cards">
+          <button class="mode-opt selected" data-addmode="mate">
+            <strong>① 自动匹配 SW 板件并锁定配合</strong>
+            <small>按 2D 孔群自动对齐当前 SW 装配体中的对应板件，跳过已装件并建立锁定配合。</small>
+          </button>
+          <button class="mode-opt" data-addmode="layout_new">
+            <strong>② 新建装配按图纸坐标排布</strong>
+            <small>无需三维板件，新建 SOLIDWORKS 装配体并按 CAD 坐标精准放置全部选中配件。</small>
+          </button>
+          <button class="mode-opt" data-addmode="layout_active">
+            <strong>③ 插入当前装配按图纸排布</strong>
+            <small>按 CAD 图纸坐标直接插入当前打开的装配体中并固定位置。</small>
+          </button>
+        </div>
+
+        <div id="m-add-match-box" style="display:flex;flex-direction:column;gap:8px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <strong style="font-size:13px" id="m-add-sw-doc">正在连接 SOLIDWORKS…</strong>
+            <div style="display:flex;gap:6px">
+              <button class="btn-secondary btn-sm" id="m-add-manual">对齐选中 CAD 板到 SW 所选面</button>
+              <button class="btn-ghost btn-sm" id="m-add-rescan">重新匹配</button>
+            </div>
+          </div>
+          <div style="border:1px solid #e5e9f0;border-radius:12px;overflow:hidden;max-height:240px;overflow-y:auto">
+            <table class="cy-table">
+              <thead>
+                <tr>
+                  <th style="width:40px">装</th>
+                  <th>CAD 板件</th>
+                  <th>匹配到的 SOLIDWORKS 板件</th>
+                  <th style="width:66px">侧别</th>
+                  <th style="width:140px">对齐精度</th>
+                  <th style="width:118px">待装 / 已装</th>
+                </tr>
+              </thead>
+              <tbody id="m-add-tbody"></tbody>
+            </table>
+          </div>
+          <div style="font-size:12px;color:var(--muted)">
+            提示：若某块 CAD 板未自动匹配，可在 SOLIDWORKS 中单击选中目标板面，再选中上方对应行点击「对齐选中 CAD 板到 SW 所选面」。
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span style="font-size:12.5px;color:var(--muted)" id="m-add-status">准备就绪</span>
+        <div style="display:flex;gap:8px">
+          <button class="btn-secondary" id="m-add-cancel">取消</button>
+          <button class="btn-primary emerald" id="m-add-go" disabled>开始添加到 SOLIDWORKS →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 2: 记住新样件 / 关联新板面 ==================== -->
+  <div class="modal-backdrop hidden" id="modal-teach">
+    <div class="modal-card sm">
+      <div class="modal-head">
+        <h2 id="m-teach-title">记住新样件</h2>
+        <button class="modal-close" id="m-teach-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="background:#f4f6fa;border:1px solid #e2e8f0;border-radius:12px;padding:13px 15px;font-size:12.5px;color:#334155;line-height:1.75" id="m-teach-desc"></div>
+        <div class="field-group" id="m-teach-name-wrap">
+          <label>孔型名称（如 SHF25、UCF205）</label>
+          <input class="field-input" id="m-teach-name" placeholder="请输入孔型名称" />
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+          <div class="field-group">
+            <label>板面侧别</label>
+            <select class="field-input" id="m-teach-side">
+              <option value="自动">自动判断</option>
+              <option value="左侧">左侧</option>
+              <option value="右侧">右侧</option>
+            </select>
+          </div>
+          <div class="field-group" id="m-teach-ori-wrap">
+            <label>样件朝向</label>
+            <select class="field-input" id="m-teach-ori">
+              <option value="正装">正装</option>
+              <option value="反装">反装</option>
+            </select>
+          </div>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#334155;cursor:pointer">
+          <input type="checkbox" id="m-teach-all" checked />
+          同时关联当前装配体中同一零件的其他实例
+        </label>
+      </div>
+      <div class="modal-foot">
+        <span style="font-size:12px;color:var(--muted)">记住后自动应用于全装配与 CAD 识别</span>
+        <div style="display:flex;gap:8px">
+          <button class="btn-secondary" id="m-teach-cancel">取消</button>
+          <button class="btn-primary" id="m-teach-go">读取 SOLIDWORKS 选择并记住</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- DRAG & DROP OVERLAY -->
+  <div class="drop-overlay hidden" id="drop-overlay">
+    <div class="drop-box">
+      <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#16171b" stroke-width="1.6"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      <h3>松开鼠标导入 CAD 图纸</h3>
+      <p>支持一次拖入单张或多张 DWG / DXF，自动切分所有板件并识别孔位</p>
+    </div>
+  </div>
+
+  <!-- FLOATING TOAST -->
+  <div class="toast out" id="toast"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
