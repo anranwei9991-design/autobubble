@@ -627,3 +627,19 @@ svg { flex-shrink: 0; vertical-align: middle; }
   transition: opacity .2s, transform .2s;
 }
 .toast.out { opacity: 0; transform: translate(-50%, 10px); }
+
+.parts-panel {
+  min-height: 0;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  overflow: hidden;
+}
+.parts-filters { display: flex; gap: 10px; padding: 14px 16px; }
+.parts-filters input { flex: 1; min-width: 0; }
+.parts-table-wrap { overflow: auto; }
+.parts-table { width: 100%; border-collapse: collapse; text-align: left; }
+.parts-table th, .parts-table td { padding: 10px 16px; border-top: 1px solid var(--line, #dbe2ea); }
+.parts-table th { background: #f4f7fa; }
+.parts-table td:last-child { white-space: nowrap; }
+.parts-table small, #parts-path { color: var(--muted, #617184); }

@@ -112,6 +112,18 @@
       }
       body = `<rect x="34" y="${cy - 12}" width="212" height="24" rx="4" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>${circles}`;
       cap = `${ruleName} 直线导轨 · ${cnt} 孔 @ 60 mm · L = ${len} mm`;
+    } else if (ruleName.includes('RV50')) {
+      const bolts = [[-23, -23], [-23, 23], [23, -23], [23, 23]].map(([dx, dy]) =>
+        `<circle cx="${cx + dx}" cy="${cy + dy}" r="4.3" fill="#fff" stroke="#16171b" stroke-width="1.6"/>`).join('');
+      body = `<path d="M ${cx - 38} ${cy - 12} L ${cx - 19} ${cy - 12} A 22 22 0 1 1 ${cx - 19} ${cy + 12} L ${cx - 38} ${cy + 12}" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+              <circle cx="${cx}" cy="${cy}" r="32.5" fill="none" stroke="#94a3b8" stroke-dasharray="3 2" stroke-width="1.2"/>${bolts}`;
+      cap = `RV50 · Ø72 定位孔/U槽 + 4×Ø8.2 (PCD Ø85)`;
+    } else if (ruleName.includes('开口') || ruleName.includes('U槽')) {
+      const bolts = [[0, -31], [31, 0], [0, 31]].map(([dx, dy]) =>
+        `<circle cx="${cx + dx}" cy="${cy + dy}" r="4.2" fill="#fff" stroke="#16171b" stroke-width="1.6"/>`).join('');
+      body = `<path d="M ${cx - 36} ${cy - 14} L ${cx - 15} ${cy - 14} A 21 21 0 1 1 ${cx - 15} ${cy + 14} L ${cx - 36} ${cy + 14}" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+              <circle cx="${cx}" cy="${cy}" r="31" fill="none" stroke="#94a3b8" stroke-dasharray="3 2" stroke-width="1.2"/>${bolts}`;
+      cap = `${ruleName} · Ø54 开口U槽 + 3×Ø6.8 (PCD Ø72)`;
     } else if (ruleName.includes('槽')) {
       body = `<rect x="${cx - 22}" y="${cy - 12}" width="44" height="24" rx="12" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>`
         + [[-42, -13], [-42, 13], [42, -13], [42, 13]].map(([dx, dy]) =>
@@ -167,6 +179,9 @@
         <button data-sub="sw-list" aria-pressed="${state.sw.viewMode === 'list'}">按板孔位清单</button>
         <button data-sub="sw-3d" aria-pressed="${state.sw.viewMode === '3d'}">三维机架选位</button>`;
       $('top-quick-label').textContent = '导入 CAD 图纸';
+    } else if (state.page === 'parts') {
+      strip.innerHTML = '';
+      $('top-quick-label').textContent = '选择配件目录';
     } else {
       strip.innerHTML = `
         <button data-sub="lib-rules" aria-pressed="true">孔型规则库 (${state.rules.length})</button>`;
@@ -185,7 +200,7 @@
 
   function switchPage(page) {
     state.page = page;
-    ['cad', 'sw', 'lib'].forEach((p) => {
+    ['cad', 'sw', 'lib', 'parts'].forEach((p) => {
       $(`view-${p}`).classList.toggle('hidden', p !== page);
     });
     document.querySelectorAll('[data-nav]').forEach((b) => {
@@ -196,6 +211,7 @@
     if (page === 'cad') requestAnimationFrame(() => drawCadCanvas());
     if (page === 'sw' && state.sw.viewMode === '3d') requestAnimationFrame(() => drawSw3d());
     if (page === 'lib') renderLibrary();
+    if (page === 'parts') refreshLocalParts();
   }
 
   // ==================== SOLIDWORKS WORKBENCH ====================
@@ -392,7 +408,7 @@
       $('sw-i-plate').textContent = focus.plate_label;
       $('sw-i-raw').textContent = focus.plate;
       $('sw-i-xyz').textContent = `${focus.loc} mm`;
-      $('sw-i-note').textContent = focus.note || (focus.state === '待添加' ? '可勾选并一键安装锁定配合' : '正常');
+      $('sw-i-note').textContent = focus.note || (focus.state === '待添加' ? '可勾选并一键安装（贴面重合 + 孔位同心）' : '正常');
       $('sw-btn-hi').disabled = state.sw.busy;
       $('sw-btn-keep').classList.toggle('hidden', !focus.center);
       $('sw-btn-keep').textContent = focus.state === '保留' ? '取消保留（恢复补装）' : '设为保留（跳过此孔）';
@@ -1069,7 +1085,7 @@
         const it = state.cad.planMap[k];
         if (it && it.sw_plate) todo += it.pending;
       }
-      btn.textContent = `开始装配并锁定配合（${todo} 件）→`;
+      btn.textContent = `开始装配并孔位配合（${todo} 件）→`;
       btn.disabled = todo === 0;
     } else {
       btn.textContent = `按 CAD 坐标排布（${state.cad.selected.size} 件）→`;
@@ -1201,17 +1217,27 @@
 
   // ==================== WIRE EVENTS & INTERACTIONS ====================
   function bindEvents() {
+    $('parts-pick-folder').onclick = changePartsFolder;
+    $('parts-refresh').onclick = refreshLocalParts;
+    $('parts-open-folder').onclick = async () => {
+      try {
+        const result = await api().open_folder('library');
+        if (!result.ok) toast(result.error);
+      } catch (error) { toast(String(error)); }
+    };
+    $('parts-search').oninput = renderLocalParts;
+    $('parts-category').onchange = renderLocalParts;
     // Sidebar nav & collapse
     document.querySelectorAll('[data-nav]').forEach((b) => { b.onclick = () => switchPage(b.dataset.nav); });
     $('btn-collapse').onclick = () => {
       document.documentElement.classList.toggle('narrow');
       setTimeout(() => { drawCadCanvas(); drawSw3d(); }, 220);
     };
-    $('rail-open-lib').onclick = async () => { const r = await api().open_folder('library'); if (!r.ok) toast(r.error); };
     $('rail-open-data').onclick = async () => { const r = await api().open_folder('data'); if (!r.ok) toast(r.error); };
     $('sw-pill').onclick = () => { switchPage('sw'); runSwScan(); };
     $('top-quick-btn').onclick = () => {
       if (state.page === 'lib') openTeachModal('learn');
+      else if (state.page === 'parts') changePartsFolder();
       else { switchPage('cad'); cadBrowse(state.cad.docs.length > 0); }
     };
 
@@ -1581,6 +1607,57 @@
     window.addEventListener('drop', (e) => { e.preventDefault(); dragDepth = 0; $('drop-overlay').classList.add('hidden'); });
 
     window.addEventListener('resize', () => { drawCadCanvas(); drawSw3d(); });
+  }
+
+
+  let localParts = { root: '', available: false, items: [] };
+
+  async function loadLocalParts(method) {
+    try {
+      const result = await api()[method]();
+      if (result.cancelled) return;
+      if (!result.ok) { toast(result.error); return; }
+      localParts = result;
+      const category = $('parts-category');
+      const selected = category.value;
+      const names = [...new Set(result.items.map((part) => part.category))].sort();
+      category.replaceChildren(new Option('全部分类', ''), ...names.map((name) => new Option(name, name)));
+      if (names.includes(selected)) category.value = selected;
+      renderLocalParts();
+    } catch (error) { toast(String(error)); }
+  }
+
+  function refreshLocalParts() { return loadLocalParts('parts_list'); }
+  function changePartsFolder() { return loadLocalParts('parts_choose_folder'); }
+
+  function renderLocalParts() {
+    const query = $('parts-search').value.trim().toLowerCase();
+    const category = $('parts-category').value;
+    const shown = localParts.items.filter((part) =>
+      (!category || part.category === category) &&
+      [part.name, part.model, part.spec, part.rule].some((text) => String(text || '').toLowerCase().includes(query))
+    );
+    $('parts-path').textContent = localParts.root || '请选择本地标准配件目录';
+    const empty = localParts.available ? '没有符合条件的配件' : '请选择一个可用的标准配件目录';
+    $('parts-list').innerHTML = shown.length ? shown.map((part, index) => `
+      <tr>
+        <td><strong>${esc(part.name)}</strong><br><small>${esc(part.model)}</small></td>
+        <td>${esc(part.category)}</td>
+        <td>${esc(part.rule || part.spec || part.kind)}</td>
+        <td><button type="button" class="btn-ghost btn-sm" data-part-row="${index}" data-part-action="parts_open">打开</button>
+        <button type="button" class="btn-secondary btn-sm" data-part-row="${index}" data-part-action="parts_insert"
+          ${part.kind === 'SLDASM' || part.kind === 'SLDPRT' ? '' : 'disabled'}>插入 SW</button></td>
+      </tr>`).join('') : `<tr><td colspan="4">${empty}</td></tr>`;
+    $('parts-list').querySelectorAll('[data-part-row]').forEach((button) => {
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          const result = await api()[button.dataset.partAction](shown[Number(button.dataset.partRow)].id);
+          toast(result.ok ? result.summary : result.error);
+        } catch (error) { toast(String(error)); }
+        finally { button.disabled = false; }
+      };
+    });
   }
 
   function openTeachModal(mode) {

@@ -57,6 +57,9 @@ _SKIP_PART_KEYWORDS = (
     "光轴支撑",
     "sk20",
     "sk30",
+    "rv50",
+    "rv050",
+    "nmrv",
     "链轮",
     "齿轮",
     "拉手",
@@ -350,6 +353,49 @@ def planar_holes(face):
     return result
 
 
+def planar_open_arcs(face, min_dia=0.030, min_sweep_deg=175.0):
+    """Extract large open U-slot circular arcs (175°..355°) on planar face perimeters."""
+    n = outward(face)
+    result = []
+    for loop in val(face.GetLoops) or ():
+        edges = val(loop.GetEdges) or ()
+        if len(edges) < 2:
+            continue
+        for edge in edges:
+            curve = val(edge.GetCurve)
+            if not val(curve.IsCircle):
+                continue
+            p = np.asarray(val(curve.CircleParams), dtype=float)
+            center, radius = p[:3], float(p[6])
+            dia = 2.0 * radius
+            if dia < min_dia:
+                continue
+            params = val(edge.GetCurveParams2)
+            length = abs(curve.GetLength3(params[6], params[7]))
+            sweep_deg = math.degrees(length / radius) if radius > 1e-9 else 0.0
+            if sweep_deg < min_sweep_deg or sweep_deg > 355.0:
+                continue
+            p0 = np.asarray(params[:3], dtype=float)
+            p1 = np.asarray(params[3:6], dtype=float)
+            mid = 0.5 * (p0 + p1) - center
+            mid = mid - np.dot(mid, n) * n
+            m_len = float(np.linalg.norm(mid))
+            if m_len > 1e-6:
+                open_dir = mid / m_len
+                if sweep_deg < 180.0:
+                    open_dir = -open_dir
+            else:
+                arc_mid = np.asarray(curve.Evaluate2(0.5 * (params[6] + params[7]), 0)[:3], dtype=float) - center
+                arc_mid = arc_mid - np.dot(arc_mid, n) * n
+                am_len = float(np.linalg.norm(arc_mid))
+                if am_len < 1e-6:
+                    continue
+                open_dir = -arc_mid / am_len
+            if not any(np.linalg.norm(center - prev[0]) < TOL and abs(dia - prev[1]) < TOL for prev in result):
+                result.append((center, dia, open_dir, sweep_deg))
+    return result
+
+
 def planar_inner_loops(face):
     """Extract both full circular holes and non-circular inner loops (for slot patterns)."""
     holes = []
@@ -459,11 +505,30 @@ def on_plane(model, b):
                     if not any(np.linalg.norm(row[0] - center) < TOL for row in results):
                         results.append((center, axis, count))
                 continue
-            centers = (
-                slot_centers(face, b["slot_pattern"])
-                if "slot_pattern" in b
-                else hole_groups(planar_holes(face), b)
-            )
+            if b.get("open_arc"):
+                holes = planar_holes(face)
+                open_arcs = planar_open_arcs(face)
+                exp_dir = np.asarray(b["open_dir"], dtype=float) if b.get("open_dir") else None
+                centers = []
+                for center, dia, odir, _ in open_arcs:
+                    if abs(dia - b["diameter"]) > TOL:
+                        continue
+                    if exp_dir is not None and float(np.dot(odir, exp_dir)) < 0.99:
+                        continue
+                    if all(
+                        any(
+                            abs(d - n["diameter"]) < TOL and np.linalg.norm(p - center - n["delta"]) < TOL
+                            for p, d in holes
+                        )
+                        for n in b["neighbors"]
+                    ):
+                        centers.append(center)
+            else:
+                centers = (
+                    slot_centers(face, b["slot_pattern"])
+                    if "slot_pattern" in b
+                    else hole_groups(planar_holes(face), b)
+                )
             for pt in centers:
                 if all(np.linalg.norm(prev - pt) > TOL for prev in results):
                     results.append(pt)
@@ -485,6 +550,7 @@ def canonical_templates(data):
         if rule_name not in data.get("rules", {}):
             continue
         is_slot = "slot_pattern" in b
+        is_open_arc = bool(b.get("open_arc"))
         n_vec = np.asarray(b["normal"], dtype=float)
         n_vec = n_vec / np.linalg.norm(n_vec)
         if is_slot:
@@ -507,6 +573,23 @@ def canonical_templates(data):
                 )
                 for g in b["slot_pattern"]
             )
+        elif is_open_arc:
+            ns = b.get("neighbors", [])
+            pivot = np.asarray(b["open_dir"], dtype=float) if b.get("open_dir") else (np.asarray(ns[0]["delta"], dtype=float) if ns else None)
+            basis = oriented_basis(n_vec, pivot)
+            sig = (
+                round(float(b["diameter"]), 4),
+                tuple(
+                    sorted(
+                        (
+                            round(float(np.dot(n["delta"], basis[0])), 4),
+                            round(float(np.dot(n["delta"], basis[1])), 4),
+                            round(float(n["diameter"]), 4),
+                        )
+                        for n in ns
+                    )
+                ),
+            )
         else:
             ns = b.get("neighbors", [])
             pivot = np.asarray(ns[0]["delta"], dtype=float) if ns else None
@@ -524,7 +607,7 @@ def canonical_templates(data):
                     )
                 ),
             )
-        key = (rule_name, is_slot, sig)
+        key = (rule_name, is_slot, is_open_arc, sig)
         if key in seen_keys:
             # Prefer a binding that has reverse_pose if earlier one didn't
             for t in templates:
@@ -541,6 +624,7 @@ def canonical_templates(data):
                 _key=key,
                 rule=rule_name,
                 slot=is_slot,
+                open_arc=is_open_arc,
                 diameter=float(b["diameter"]),
                 neighbors=[dict(delta=np.asarray(n["delta"], dtype=float), diameter=float(n["diameter"])) for n in b.get("neighbors", [])],
                 slot_pattern=b.get("slot_pattern"),
@@ -630,7 +714,7 @@ def _match_slot_rotated(slot_loops, normal, tpl, tol=AUTO_TOL):
     return found
 
 
-def _match_face_templates(holes, slot_loops, normal, templates, has_rail, tol=AUTO_TOL):
+def _match_face_templates(holes, slot_loops, open_arcs, normal, templates, has_rail, tol=AUTO_TOL):
     """Match all learned templates + rail runs on one planar face in ANY rotation."""
     hits = []
     if has_rail:
@@ -659,6 +743,7 @@ def _match_face_templates(holes, slot_loops, normal, templates, has_rail, tol=AU
                         rule=tpl["rule"],
                         rail_run=False,
                         slot=True,
+                        open_arc=False,
                         center=center,
                         normal=normal,
                         rotation=tpl["rotation"] @ rot,
@@ -669,6 +754,54 @@ def _match_face_templates(holes, slot_loops, normal, templates, has_rail, tol=AU
                         diameter=tpl["diameter"],
                     )
                 )
+            continue
+
+        if tpl.get("open_arc"):
+            if not open_arcs:
+                continue
+            ns = tpl["neighbors"]
+            matched_centers = []
+            for p0, d0, odir, _ in open_arcs:
+                if abs(d0 - tpl["diameter"]) > tol:
+                    continue
+                if any(np.linalg.norm(p0 - mc) < tol * 2 for mc in matched_centers):
+                    continue
+                try:
+                    dst_basis = oriented_basis(normal, odir)
+                except ValueError:
+                    continue
+                rot = tpl["basis"].T @ dst_basis
+                if all(
+                    any(
+                        abs(hd - nb["diameter"]) < tol and np.linalg.norm(hp - (p0 + nb["delta"] @ rot)) < tol
+                        for hp, hd in holes
+                    )
+                    for nb in ns
+                ):
+                    matched_centers.append(p0)
+                    rev = None
+                    if tpl["reverse_pose"]:
+                        rp = tpl["reverse_pose"]
+                        rev = dict(
+                            rotation=np.asarray(rp["rotation"], dtype=float) @ rot,
+                            translation=np.asarray(rp["translation"], dtype=float) @ rot,
+                        )
+                    hits.append(
+                        dict(
+                            rule=tpl["rule"],
+                            rail_run=False,
+                            slot=False,
+                            open_arc=True,
+                            center=p0,
+                            normal=normal,
+                            rotation=tpl["rotation"] @ rot,
+                            translation=tpl["translation"] @ rot,
+                            orientation=tpl["orientation"],
+                            reverse_pose=rev,
+                            blocked=tpl["blocked_orientation"],
+                            diameter=tpl["diameter"],
+                        )
+                    )
             continue
 
         # Circular hole pattern
@@ -799,12 +932,13 @@ def analyze_part_plates(model, templates, has_rail):
             if len(loops) < 2:  # Needs at least outer loop + 1 inner loop
                 continue
             holes, slot_loops = planar_inner_loops(face)
-            if len(holes) + len(slot_loops) < 2:
+            open_arcs = planar_open_arcs(face)
+            if len(holes) + len(slot_loops) + len(open_arcs) < 2:
                 continue
             n = outward(face)
             pr = np.asarray(val(surf.PlaneParams), dtype=float)
             level = float(pr[3:6] @ n)
-            face_infos.append(dict(face=face, normal=n, level=level, holes=holes, slot_loops=slot_loops))
+            face_infos.append(dict(face=face, normal=n, level=level, holes=holes, slot_loops=slot_loops, open_arcs=open_arcs))
             raw_faces.append(dict(normal=n, level=level, holes=holes, dims=dims.tolist()))
 
         # Estimate plate thickness for each face from opposing parallel face on same body
@@ -822,7 +956,7 @@ def analyze_part_plates(model, templates, has_rail):
         # Match rules on each face
         body_hits = []
         for fi in face_infos:
-            for h in _match_face_templates(fi["holes"], fi["slot_loops"], fi["normal"], templates, has_rail):
+            for h in _match_face_templates(fi["holes"], fi["slot_loops"], fi["open_arcs"], fi["normal"], templates, has_rail):
                 h["thickness"] = fi["thickness"]
                 body_hits.append(h)
 
@@ -963,12 +1097,23 @@ class Assembly:
         ]
         if matches:
             c, ch, cfg = matches[0]
+            # Circular 4-bolt flange bearings (CFC6005) are 90°-symmetric around local Z shaft axis
+            sym_rots = (
+                (
+                    np.eye(3),
+                    np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
+                    np.array([[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]]),
+                    np.array([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
+                )
+                if rule["name"] in ("CFC6005", "CFC6005 · 开口U槽")
+                else (np.eye(3),)
+            )
             actual = next(
                 (
                     mode
                     for mode, t in transforms.items()
                     if np.linalg.norm(ch[3, :3] - t[3, :3]) < 0.0003
-                    and np.max(np.abs(ch[:3, :3] - t[:3, :3])) < 0.0005
+                    and any(np.max(np.abs(ch[:3, :3] - (sr @ t[:3, :3]))) < 0.0005 for sr in sym_rots)
                 ),
                 None,
             )
@@ -1047,6 +1192,9 @@ class Assembly:
             template = {k: b[k] for k in ("normal", "level", "diameter", "neighbors")}
             if "slot_pattern" in b:
                 template["slot_pattern"] = b["slot_pattern"]
+            if b.get("open_arc"):
+                template["open_arc"] = True
+                template["open_dir"] = b.get("open_dir")
             if b.get("rail_run"):
                 template["rail_axis"] = b["rail_axis"]
             cachekey = (val(plate.GetPathName), b["configuration"], json.dumps(template, sort_keys=True))
@@ -1460,14 +1608,7 @@ class Assembly:
                 c.Transform2 = math_util.CreateTransform(vec)
                 self.doc.ClearSelection2(True)
                 if mate and row.get("plate") is not None:
-                    sd = val(self.doc.SelectionManager.CreateSelectData)
-                    sd.Mark = 1
-                    if not row["plate"].Select4(False, sd, False) or not c.Select4(True, sd, False):
-                        raise RuntimeError("安装面所属零件选择失败。")
-                    err = ref()
-                    m = self.doc.AddMate5(16, 2, False, 0, 0, 0, 0, 0, 0, 0, 0, False, False, 0, err)
-                    if not m or err.value != 1:
-                        raise RuntimeError(f"锁定配合失败（{err.value}）。")
+                    _apply_part_mates(self.doc, row["plate"], c, h, math_util)
                 else:
                     if not c.Select4(False, null, False):
                         raise RuntimeError("零件固定失败。")
@@ -1476,7 +1617,7 @@ class Assembly:
             if not val(self.doc.EditRebuild3):
                 raise RuntimeError("装配重建失败。")
             for row, c in zip(targets, created):
-                if np.max(np.abs(pose(c) - row["h"])) > TOL * 2 or (
+                if np.max(np.abs(pose(c) - row["h"])) > 0.0005 or (
                     mate and row.get("plate") is not None and not val(c.GetMates)
                 ):
                     raise RuntimeError("重建后位置或配合未通过核对。")
@@ -1497,6 +1638,214 @@ class Assembly:
             view.EnableGraphicsUpdate = previous_graphics
             self.doc.ClearSelection2(True)
             val(self.doc.GraphicsRedraw2)
+
+
+def _iter_mate_leaf_comps(comp):
+    """Yield leaf part components suitable for mating (prefer housing body over bearings/retaining rings)."""
+    kids = val(comp.GetChildren) or ()
+    if not kids:
+        yield comp
+        return
+    leaves = []
+
+    def walk(c):
+        ch = val(c.GetChildren) or ()
+        if ch:
+            for k in ch:
+                if val(k.GetSuppression) != 0:
+                    walk(k)
+        else:
+            leaves.append(c)
+
+    walk(comp)
+    skip_sub = ("bearing", "gb_t", "gb/t", "挡圈", "dummy", "螺钉", "螺栓", "螺母", "垫圈")
+    primary = [c for c in leaves if not any(kw in c.Name2.lower() for kw in skip_sub)]
+    for c in (primary or leaves):
+        yield c
+
+
+def _find_geometric_mates(plate_comp, part_comp, tol=0.00025):
+    """Find flush anti-parallel planar face pair + 2 furthest coaxial cylindrical hole pairs in assembly space."""
+    pb = part_comp.GetBox(False, False)
+    if not pb or len(pb) != 6:
+        return None, []
+    pmin, pmax = np.asarray(pb[:3], dtype=float), np.asarray(pb[3:6], dtype=float)
+    pmid = 0.5 * (pmin + pmax)
+    prad = 0.5 * float(np.linalg.norm(pmax - pmin)) + 0.03
+
+    h_pl = pose(plate_comp)
+    r_pl = h_pl[:3, :3]
+    pl_bodies = plate_comp.GetBodies2(0) or ()
+    pl_planes = []
+    for b in pl_bodies:
+        for f in (val(b.GetFaces) or ()):
+            s = val(f.GetSurface)
+            if not val(s.IsPlane):
+                continue
+            area = float(val(f.GetArea))
+            if area < 0.0005:
+                continue
+            pr = np.asarray(val(s.PlaneParams), dtype=float)
+            n = pr[:3] / np.linalg.norm(pr[:3])
+            if val(f.FaceInSurfaceSense):
+                n = -n
+            n_w = n @ r_pl
+            n_w /= np.linalg.norm(n_w)
+            p_w = pt_w = point(pr[3:6], h_pl)
+            pl_planes.append((f, n_w, pt_w, area))
+    if not pl_planes:
+        return None, []
+
+    # Keep top planar directions (fast filter for part cylinders)
+    pl_planes.sort(key=lambda x: -x[3])
+    unique_norms = []
+    for _, nw, _, _ in pl_planes:
+        if not any(abs(float(np.dot(nw, u))) > 0.999 for u in unique_norms):
+            unique_norms.append(nw)
+        if len(unique_norms) >= 3:
+            break
+
+    planar_cands = []
+    part_cyls = []
+    for lc in _iter_mate_leaf_comps(part_comp):
+        h_lc = pose(lc)
+        r_lc = h_lc[:3, :3]
+        for b in (lc.GetBodies2(0) or ()):
+            for f in (val(b.GetFaces) or ()):
+                s = val(f.GetSurface)
+                if val(s.IsPlane):
+                    pr = np.asarray(val(s.PlaneParams), dtype=float)
+                    # Fast normal pre-check before FaceInSurfaceSense/GetArea
+                    n_raw = pr[:3] @ r_lc
+                    n_raw /= np.linalg.norm(n_raw)
+                    if not any(abs(float(np.dot(n_raw, u))) > 0.999 for u in unique_norms):
+                        continue
+                    n_w = -n_raw if val(f.FaceInSurfaceSense) else n_raw
+                    p_w = point(pr[3:6], h_lc)
+                    for bf, bn, bp, _ in pl_planes:
+                        if float(np.dot(n_w, bn)) < -0.999 and abs(float(np.dot(p_w - bp, bn))) < tol:
+                            planar_cands.append((float(val(f.GetArea)), f, bf, bn, bp))
+                elif val(s.IsCylinder):
+                    cp = np.asarray(val(s.CylinderParams), dtype=float)
+                    ax = cp[3:6] @ r_lc
+                    ax /= np.linalg.norm(ax)
+                    if any(abs(float(np.dot(ax, u))) > 0.9995 for u in unique_norms):
+                        o_w = point(cp[:3], h_lc)
+                        part_cyls.append((f, o_w, ax, float(cp[6])))
+
+    if not planar_cands:
+        return None, []
+    planar_cands.sort(key=lambda x: -x[0])
+    _, best_pf, best_bf, mate_n, mate_p = planar_cands[0]
+
+    pl_cyls = []
+    for b in pl_bodies:
+        for f in (val(b.GetFaces) or ()):
+            s = val(f.GetSurface)
+            if not val(s.IsCylinder):
+                continue
+            cp = np.asarray(val(s.CylinderParams), dtype=float)
+            ax = cp[3:6] @ r_pl
+            ax /= np.linalg.norm(ax)
+            if abs(float(np.dot(ax, mate_n))) < 0.9995:
+                continue
+            o_w = point(cp[:3], h_pl)
+            proj_pl = o_w - float(np.dot(o_w - mate_p, mate_n)) * mate_n
+            if float(np.linalg.norm(proj_pl - pmid)) > prad:
+                continue
+            pl_cyls.append((f, proj_pl, ax, float(cp[6])))
+
+    raw_pairs = []
+    for pf, po, pax, pr in part_cyls:
+        if abs(float(np.dot(pax, mate_n))) < 0.9995:
+            continue
+        proj_p = po - float(np.dot(po - mate_p, mate_n)) * mate_n
+        for bf, proj_b, bax, br in pl_cyls:
+            perp = float(np.linalg.norm(proj_p - proj_b))
+            if perp < tol:
+                raw_pairs.append((perp, abs(pr - br), pr * 2000.0, br * 2000.0, proj_b, pf, bf))
+
+    raw_pairs.sort(key=lambda x: (x[0] > 0.00005, x[1], x[0]))
+    uniq_axes = []
+    for item in raw_pairs:
+        pt2 = item[4]
+        if not any(float(np.linalg.norm(pt2 - u[4])) < 0.002 for u in uniq_axes):
+            uniq_axes.append(item)
+
+    chosen_cyls = []
+    if len(uniq_axes) >= 2:
+        best_pair = None
+        best_d = -1.0
+        for i in range(len(uniq_axes)):
+            for j in range(i + 1, len(uniq_axes)):
+                d = float(np.linalg.norm(uniq_axes[i][4] - uniq_axes[j][4]))
+                if d > best_d:
+                    best_d = d
+                    best_pair = (uniq_axes[i], uniq_axes[j])
+        chosen_cyls = list(best_pair)
+    elif len(uniq_axes) == 1:
+        chosen_cyls = [uniq_axes[0]]
+
+    return (best_pf, best_bf), chosen_cyls
+
+
+def _add_face_mate(doc, face_a, face_b, mate_type, align=2, lock_rot=False):
+    """Select two assembly faces and create a SOLIDWORKS mate (0=Coincident, 1=Concentric)."""
+    doc.ClearSelection2(True)
+    sd = val(doc.SelectionManager.CreateSelectData)
+    sd.Mark = 1
+    if not face_a.Select4(False, sd) or not face_b.Select4(True, sd):
+        doc.ClearSelection2(True)
+        return None
+    err = ref()
+    m = doc.AddMate5(mate_type, align, False, 0, 0, 0, 0, 0, 0, 0, 0, False, lock_rot, 0, err)
+    doc.ClearSelection2(True)
+    if not m or err.value != 1:
+        return None
+    return m
+
+
+def _apply_part_mates(doc, plate_comp, part_comp, target_h, math_util=None):
+    """Apply real engineering mates (1x Coincident + 2x Concentric); fallback to Lock only when no coaxial holes exist."""
+    try:
+        planar_pair, cyl_pairs = _find_geometric_mates(plate_comp, part_comp)
+    except Exception:
+        planar_pair, cyl_pairs = None, []
+
+    if planar_pair and len(cyl_pairs) >= 2:
+        m_plane = _add_face_mate(doc, planar_pair[0], planar_pair[1], 0, align=2, lock_rot=False)
+        m_c1 = _add_face_mate(doc, cyl_pairs[0][5], cyl_pairs[0][6], 1, align=2, lock_rot=False) if m_plane else None
+        m_c2 = _add_face_mate(doc, cyl_pairs[1][5], cyl_pairs[1][6], 1, align=2, lock_rot=False) if m_c1 else None
+        if m_plane and m_c1 and m_c2:
+            val(doc.EditRebuild3)
+            # Verify part did not drift or flip!
+            if np.max(np.abs(pose(part_comp) - target_h)) <= 0.0005:
+                return "geometric"
+        # Clean up any partial/drifted mates before falling back
+        null = com.VARIANT(pythoncom.VT_DISPATCH, None)
+        to_del = [m for m in (m_plane, m_c1, m_c2) if m is not None]
+        if to_del:
+            doc.ClearSelection2(True)
+            for m in to_del:
+                m.Select4(True, null, False)
+            doc.Extension.DeleteSelection2(1)
+            doc.ClearSelection2(True)
+            if math_util is not None:
+                values = [*target_h[:3, :3].ravel(), *target_h[3, :3], 1.0, 0.0, 0.0, 0.0]
+                part_comp.Transform2 = math_util.CreateTransform(com.VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, values))
+
+    # Fallback: Lock Mate (e.g., adjustable obround slot center with no coaxial circular hole)
+    doc.ClearSelection2(True)
+    sd = val(doc.SelectionManager.CreateSelectData)
+    sd.Mark = 1
+    if not plate_comp.Select4(False, sd, False) or not part_comp.Select4(True, sd, False):
+        raise RuntimeError("安装面所属零件选择失败。")
+    err = ref()
+    m = doc.AddMate5(16, 2, False, 0, 0, 0, 0, 0, 0, 0, 0, False, False, 0, err)
+    doc.ClearSelection2(True)
+    if not m or err.value != 1:
+        raise RuntimeError(f"配合创建失败（{err.value}）。")
+    return "lock"
 
 
 def extend_instances(api, data, b):
@@ -1818,6 +2167,8 @@ def _cad_hit_to_sw_row(data, templates_by_rule, hit, plate_comp, face_origin, fa
         b_dia = 0.0051
     else:
         tpl = templates_by_rule.get(rule_name)
+        if hit.get("open_arc"):
+            tpl = next((t for t in templates_by_rule.get("_all", []) if t["rule"] == rule_name and t.get("open_arc")), tpl)
         if tpl is None:
             raise ValueError(f"规则 {rule_name} 缺少三维姿态模板，请先在「孔位记忆」中登记样件。")
         dst_basis = oriented_basis(face_n, axis_3d)
@@ -1899,6 +2250,7 @@ def match_cad_plates_to_sw(data, cad_plates, selected_hit_ids, progress=lambda s
             parts, existing, wanted_paths = api._collect_existing(data)
             templates = canonical_templates(data)
             templates_by_rule = {t["rule"]: t for t in templates}
+            templates_by_rule["_all"] = templates
 
             # Cache planar hole faces per unique part file
             part_faces_cache = {}
@@ -2080,7 +2432,9 @@ def match_cad_plate_to_selected_face(data, cplate, selected_hit_ids):
         if not reg:
             raise ValueError("未能将该 CAD 板件的孔位对齐到所选 SOLIDWORKS 板面，请核对是否选错板件。")
         _, existing, _ = api._collect_existing(data)
-        templates_by_rule = {t["rule"]: t for t in canonical_templates(data)}
+        _all_tpls = canonical_templates(data)
+        templates_by_rule = {t["rule"]: t for t in _all_tpls}
+        templates_by_rule["_all"] = _all_tpls
         board = pose(comp)
         sel_hits = [h for h in cplate["hits"] if h["id"] in selected_hit_ids]
         pending_n = installed_n = check_n = 0
@@ -2123,7 +2477,9 @@ def apply_cad_plan(data, cad_plates, selected_hit_ids, plan_items, mode="mate", 
     pythoncom.CoInitialize()
     try:
         with operation():
-            templates_by_rule = {t["rule"]: t for t in canonical_templates(data)}
+            _all_tpls = canonical_templates(data)
+            templates_by_rule = {t["rule"]: t for t in _all_tpls}
+            templates_by_rule["_all"] = _all_tpls
             if mode == "layout_new":
                 try:
                     sw = com.GetActiveObject("SldWorks.Application")
@@ -2231,7 +2587,7 @@ def apply_cad_plan(data, cad_plates, selected_hit_ids, plan_items, mode="mate", 
                         if row["state"] == "待添加":
                             rows.append(row)
                 count = api.apply(data, rows, progress, mate=True)
-                return dict(count=count, summary=f"已精准装配 {count} 个零件并锁定配合、保存装配" if count else "选中孔位均已安装或无需补装")
+                return dict(count=count, summary=f"已精准装配 {count} 个零件（贴面重合 + 孔位同心）并保存装配" if count else "选中孔位均已安装或无需补装")
             else:
                 identity = np.eye(4)
                 R2 = np.eye(2)

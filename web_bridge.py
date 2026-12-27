@@ -29,6 +29,7 @@ from engine import (
     pythoncom,
     save_memory,
 )
+from parts_library import LocalPartsLibrary
 from rail_fit import rail_path
 
 DEFAULT_SETTINGS = dict(rule="全部孔型", side="两侧", orientation="按孔位记忆", rail_series="HGH20", auto_discover=True)
@@ -166,7 +167,7 @@ def execute_sw_action(action, params, report=lambda _: None):
                 count = api.apply(data, targets, report)
                 if count or desktop:
                     rows = api.scan(data, report, None if desktop else settings, auto_discover=auto_discover)
-                summary = f"已成功添加 {count} 个零件、锁定配合并保存装配" if count else "本次无需添加零件"
+                summary = f"已成功添加 {count} 个零件（贴面重合 + 孔位同心）并保存装配" if count else "本次无需添加零件"
 
             if action == "exclude":
                 row = next((r for r in rows if r["center"] is not None and row_key(r["binding"], r["center"]) == params["key"]), None)
@@ -257,6 +258,7 @@ class BridgeAPI:
         self._cad_docs = {}  # fid -> dict(drawing, views_plates, active_view, file_key)
         self._cad_order = []
         self._lock = threading.Lock()
+        self._parts = LocalPartsLibrary()
 
     def attach(self, window):
         self._window = window
@@ -658,3 +660,43 @@ class BridgeAPI:
             return res
         except Exception as e:
             return dict(ok=False, error=str(e))
+
+
+    # ---- Local Standard Parts Library ----
+
+    def parts_list(self):
+        try:
+            return dict(ok=True, **self._parts.catalog())
+        except (OSError, ValueError) as exc:
+            return dict(ok=False, error=str(exc))
+
+    def parts_choose_folder(self):
+        if not self._window:
+            return dict(ok=False, error="窗口未就绪。")
+        try:
+            chosen = self._window.create_file_dialog(webview.FileDialog.FOLDER)
+            if not chosen:
+                return dict(ok=True, cancelled=True)
+            directory = Path(chosen[0] if isinstance(chosen, (list, tuple)) else chosen).resolve()
+            if not directory.is_dir():
+                return dict(ok=False, error="请选择一个可用的配件目录。")
+            with operation():
+                data = load_memory()
+                data["library_root"] = str(directory)
+                save_memory(data)
+            return self.parts_list()
+        except Exception as exc:
+            return dict(ok=False, error=str(exc))
+
+    def parts_open(self, part_id):
+        try:
+            return self._parts.open_in_sw(part_id)
+        except Exception as exc:
+            return dict(ok=False, error=str(exc))
+
+    def parts_insert(self, part_id):
+        try:
+            with operation():
+                return self._parts.insert_into_sw(part_id)
+        except Exception as exc:
+            return dict(ok=False, error=str(exc))

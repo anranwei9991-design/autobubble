@@ -186,11 +186,25 @@ def plane_features(drawing, view):
             intervals.append((start, min(end, 360.0)))
             if end > 360.0:
                 intervals.append((0.0, end - 360.0))
-        stop = total = 0.0
+        merged = []
         for start, end in sorted(intervals):
-            total += max(0.0, end - max(stop, start))
-            stop = max(stop, end)
-        features.append((*key, total > 359.9))
+            if merged and start <= merged[-1][1] + 0.05:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+            else:
+                merged.append((start, end))
+        total = sum(end - start for start, end in merged)
+        full = total > 359.9
+        open_dir = None
+        if not full and 175.0 <= total <= 355.0 and merged:
+            gaps = []
+            for idx in range(len(merged)):
+                g_start = merged[idx][1]
+                g_end = merged[(idx + 1) % len(merged)][0] + (360.0 if idx + 1 == len(merged) else 0.0)
+                gaps.append((g_end - g_start, g_start, g_end))
+            _, gs, ge = max(gaps, key=lambda item: item[0])
+            mid_rad = math.radians(0.5 * (gs + ge))
+            open_dir = (math.cos(mid_rad), math.sin(mid_rad))
+        features.append((*key, full, open_dir))
     return features
 
 
@@ -204,11 +218,15 @@ def signatures(data):
         if rule not in data.get("rules", {}):
             continue
         slot = "slot_pattern" in b
+        open_arc = bool(b.get("open_arc"))
         if slot:
             pts = [(a["delta"], a["diameter"]) for group in b["slot_pattern"] for a in group["arcs"]]
         else:
             pts = [([0, 0, 0], b["diameter"]), *((n["delta"], n["diameter"]) for n in b["neighbors"])]
-        pivot = next((np.asarray(p, dtype=float) for p, _ in pts if np.linalg.norm(p) > 1e-8), np.array([1.0, 0.0, 0.0]))
+        if open_arc and b.get("open_dir"):
+            pivot = np.asarray(b["open_dir"], dtype=float)
+        else:
+            pivot = next((np.asarray(p, dtype=float) for p, _ in pts if np.linalg.norm(p) > 1e-8), np.array([1.0, 0.0, 0.0]))
         ex = pivot / np.linalg.norm(pivot)
         ey = np.cross(np.asarray(b["normal"], dtype=float), ex)
         ey_norm = np.linalg.norm(ey)
@@ -223,11 +241,12 @@ def signatures(data):
             )
             for p, d in pts
         )
-        key = (rule, slot, local)
+        key = (rule, slot, open_arc, local)
         if key not in result:
             result[key] = dict(
                 rule=rule,
                 slot=slot,
+                open_arc=open_arc,
                 points=list(local),
                 default_orientation=b.get("orientation", "反装" if slot else "正装"),
                 has_reverse=("reverse_pose" in b) or (not slot),
@@ -246,11 +265,11 @@ def match(drawing, data, view, rail_series="HGH20"):
     hits = {}
     raw_holes = []
     for depth, plane_feats in planes.items():
-        for fx, fy, _, fd, full in plane_feats:
+        for fx, fy, _, fd, full, _ in plane_feats:
             if full:
                 raw_holes.append((fx, fy, depth, fd))
         if data.get("rules", {}).get(rail_series, {}).get("rail"):
-            points = [(x, y) for x, y, _, d, full in plane_feats if full and abs(d - 5.1) < TOL]
+            points = [(x, y) for x, y, _, d, full, _ in plane_feats if full and abs(d - 5.1) < TOL]
             for center, axis, count in hole_runs(points, 60.0, TOL):
                 length = (count - 1) * 60 + 40
                 x, y = float(center[0]), float(center[1])
@@ -286,9 +305,37 @@ def match(drawing, data, view, rail_series="HGH20"):
         for sig in sigs.values():
             rule = sig["rule"]
             slot = sig["slot"]
+            open_arc = sig.get("open_arc", False)
             points = sig["points"]
             x0, y0, d0 = points[0]
-            for fx, fy, _, fd, full in plane_feats:
+            if open_arc:
+                for fx, fy, _, fd, full, odir in plane_feats:
+                    if full or odir is None or abs(fd - d0) > TOL:
+                        continue
+                    c, s = odir
+                    for sign in (1, -1):
+                        if all(near(fx + c * x - s * sign * y, fy + s * x + c * sign * y, d, True) for x, y, d in points[1:]):
+                            key = (rule, round(fx, 2), round(fy, 2), depth)
+                            if key not in hits:
+                                bolt_pts = [(fx + c * x - s * sign * y, fy + s * x + c * sign * y) for x, y, _ in points[1:]]
+                                hits[key] = dict(
+                                    rule=rule,
+                                    open_arc=True,
+                                    bolt_pts=bolt_pts,
+                                    x=float(fx),
+                                    y=float(fy),
+                                    depth=depth,
+                                    view=view,
+                                    axis=[float(c), float(s)],
+                                    mirror=int(sign),
+                                    orientation=sig["default_orientation"],
+                                    has_reverse=sig["has_reverse"],
+                                    blocked=sig["blocked"],
+                                    part=data["rules"][rule]["part"],
+                                )
+                            break
+                continue
+            for fx, fy, _, fd, full, _ in plane_feats:
                 if full == slot or abs(fd - d0) > TOL:
                     continue
                 angles = [(1.0, 0.0, 1)]
@@ -296,7 +343,7 @@ def match(drawing, data, view, rail_series="HGH20"):
                     x1, y1, d1 = points[1]
                     distance = math.hypot(x1 - x0, y1 - y0)
                     angles = []
-                    for gx, gy, _, gd, gfull in plane_feats:
+                    for gx, gy, _, gd, gfull, _ in plane_feats:
                         if gfull != full or abs(gd - d1) > TOL or abs(math.hypot(gx - fx, gy - fy) - distance) > TOL:
                             continue
                         for sign in (1, -1):
@@ -605,8 +652,12 @@ def extract_plates(drawing, hits, raw_holes, view="正视 XY", file_id="", file_
         for hi, h in enumerate(hits):
             if hi in assigned_hit_idx:
                 continue
-            if bx0 - 1.5 <= h["x"] <= bx1 + 1.5 and by0 - 1.5 <= h["y"] <= by1 + 1.5:
-                if _point_in_poly(h["x"], h["y"], poly):
+            pad = 45.0 if h.get("open_arc") else 1.5
+            if bx0 - pad <= h["x"] <= bx1 + pad and by0 - pad <= h["y"] <= by1 + pad:
+                in_poly = _point_in_poly(h["x"], h["y"], poly) or any(
+                    _point_in_poly(bpx, bpy, poly) for bpx, bpy in h.get("bolt_pts", ())
+                )
+                if in_poly:
                     assigned_hit_idx.add(hi)
                     plate_hits.append(dict(h))
         plate_holes = [
